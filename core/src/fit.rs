@@ -6,7 +6,9 @@ use crate::geom::{
     is_finite_homography, js_round, refine_homography, solve, Correspondence, Homography,
     Mulberry32, Point, ScoredPoint, Size,
 };
-use crate::keys::{keyboard_template, KeyboardTemplate, Phase, BLACK_KEY_DEPTH, STANDARD_BOARDS};
+use crate::keys::{
+    keyboard_template, BlackShift, KeyboardTemplate, Phase, BLACK_KEY_DEPTH, STANDARD_BOARDS,
+};
 use crate::lens::Lens;
 
 /// What takes a point on the keybed to the same point on the black keys' tops, in the fit
@@ -40,6 +42,10 @@ pub struct Fit {
     /// fitted with.
     #[serde(default = "standard_black_depth")]
     pub black_depth: f64,
+    /// Where the picture shows this board's black keys against the template, which only their
+    /// drawing follows: the fit itself places them where the model reads them.
+    #[serde(default)]
+    pub black_shift: BlackShift,
     /// The bend the board was fitted under: the homography, quad and lift all live in the
     /// frame with it taken out, and `lens.bend` carries a point of them into the picture.
     #[serde(default)]
@@ -50,12 +56,26 @@ fn standard_black_depth() -> f64 {
     BLACK_KEY_DEPTH
 }
 
+/// Two fits closer than this along the board put every key in the same place.
+const SAME_PLACE_KEYS: f64 = 0.5;
+
 impl Fit {
     pub fn lock(&self) -> Lock {
         Lock {
             white_keys: self.white_keys,
             phase: self.phase,
         }
+    }
+
+    /// Whether both fits are the same board with every key on the same real key. A board found one
+    /// key off matches every gap between the white keys, so its size and letter alone cannot tell.
+    pub fn same_place(&self, other: &Fit) -> bool {
+        self.lock() == other.lock()
+            && invert_homography(&self.homography).is_some_and(|inverse| {
+                let along = |corner: Point| apply_homography(&inverse, corner.x, corner.y).x;
+                let ends = along(other.quad[3]) + along(other.quad[2]) - self.white_keys as f64;
+                (ends / 2.0).abs() < SAME_PLACE_KEYS
+            })
     }
 }
 
@@ -720,6 +740,7 @@ fn fit_hypothesis(
         reprojection_error: median_error,
         lift: None,
         black_depth,
+        black_shift: BlackShift::default(),
         lens: Lens::default(),
     })
 }

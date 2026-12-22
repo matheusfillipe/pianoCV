@@ -2,10 +2,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::decode::{Peaks, SEARCH_SIZE, TRACK_HEIGHT, TRACK_WIDTH};
 use crate::depth::estimate_black_depth;
-use crate::fit::{to_pixels, Fit};
+use crate::fit::{to_pixels, Fit, Lock};
 use crate::geom::{apply_homography, find_homography, invert_homography, Homography, Point, Size};
-use crate::keys::BLACK_KEY_DEPTH;
+use crate::input::Pixels;
+use crate::keys::{BlackShift, BLACK_KEY_DEPTH};
 use crate::lens::{estimate_bend, straighten_peaks, Lens};
+use crate::picture::read_black_shift;
 use crate::track::{ModelFrame, Tracker};
 
 const END_MARGIN: f64 = 0.02;
@@ -355,11 +357,12 @@ pub struct Session {
     seed_tries: u32,
     rectified: bool,
     lens: Option<Lens>,
+    black_shift: Option<(Lock, BlackShift)>,
     since_refine: u32,
 }
 
 /// How many tracked frames pass between two readings of what a board and its camera hold still,
-/// the lens's bend and the black keys' depth, and how far each reading moves what we hold. The
+/// the lens's bend and the black keys' depth and place, and how far each reading moves what we hold. The
 /// camera does not move while someone plays, so a slow average of many frames settles and shrugs
 /// off a frame that read the keys badly.
 const REFINE_EVERY: u32 = 10;
@@ -374,6 +377,7 @@ impl Session {
             seed_tries: 0,
             rectified,
             lens: None,
+            black_shift: None,
             since_refine: 0,
         }
     }
@@ -430,7 +434,20 @@ impl Session {
         }
     }
 
-    pub fn step(&mut self, result: &ModelFrame, size: Size, now_ms: f64) -> Step {
+    /// Whether the next step reads the picture, so a caller only hands one over when it is used.
+    pub fn wants_picture(&self) -> bool {
+        self.fit.is_some() && self.since_refine + 1 >= REFINE_EVERY
+    }
+
+    /// Moves the session on with the model's outputs for one frame, and that frame's `picture`
+    /// when `wants_picture` asked for it.
+    pub fn step(
+        &mut self,
+        result: &ModelFrame,
+        size: Size,
+        now_ms: f64,
+        picture: Option<&Pixels>,
+    ) -> Step {
         let Some(crop_around) = self.crop_around() else {
             self.seed = if result.presence >= SEED_PRESENCE {
                 coarse_quad(&result.peaks, size)
@@ -453,6 +470,12 @@ impl Session {
             self.since_refine = 0;
         }
         self.fit = self.tracker.update(&straight, size, now_ms).map(|fit| {
+            // a board moved onto other keys leaves what its black keys read behind
+            let moved = self.fit.as_ref().is_some_and(|last| !last.same_place(&fit));
+            let mut black_shift = match self.black_shift {
+                Some((lock, shift)) if lock == fit.lock() && !moved => shift,
+                _ => BlackShift::default(),
+            };
             self.since_refine += 1;
             if self.since_refine >= REFINE_EVERY {
                 self.since_refine = 0;
@@ -463,8 +486,28 @@ impl Session {
                 if let Some(depth) = estimate_black_depth(&straight.peaks, &fit) {
                     self.tracker.follow_black_depth(depth, REFINE_FOLLOW);
                 }
+                if let Some(picture) = picture {
+                    let drawn = Fit {
+                        lens,
+                        black_shift,
+                        ..fit.clone()
+                    };
+                    for (shift, reading) in black_shift
+                        .iter_mut()
+                        .zip(read_black_shift(&drawn, picture))
+                    {
+                        if let Some(reading) = reading {
+                            *shift += REFINE_FOLLOW * (reading - *shift);
+                        }
+                    }
+                }
             }
-            Fit { lens, ..fit }
+            self.black_shift = Some((fit.lock(), black_shift));
+            Fit {
+                lens,
+                black_shift,
+                ..fit
+            }
         });
         if let Some(fit) = &self.fit {
             let seen = fit.quad.map(|corner| fit.lens.bend(corner));

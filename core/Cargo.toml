@@ -28,6 +28,10 @@ required-features = ["native"]
 name = "acquire"
 required-features = ["native"]
 
+[[example]]
+name = "keyfit"
+required-features = ["native"]
+
 [profile.release]
 opt-level = 3
 lto = true

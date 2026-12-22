@@ -856,6 +856,31 @@ mod tracking {
         let fit = fit.expect("a fit");
         assert_eq!((fit.white_keys, fit.phase), BOARDS[1]);
     }
+
+    #[test]
+    fn moves_a_board_found_one_key_off_onto_its_keys() {
+        let (white_keys, phase) = BOARDS[0];
+        let truth = homography_for(white_keys, phase, &frontal());
+        let off_quad = keyboard_template(white_keys, phase, BLACK_KEY_DEPTH)
+            .corners
+            .map(|c| apply_homography(&truth, c.x + 1.0, c.y));
+        let off = homography_for(white_keys, phase, &off_quad);
+        let frame = |h: &Homography| ModelFrame {
+            presence: 0.7,
+            peaks: synth_peaks(white_keys, phase, h, TRACKING_NOISE),
+        };
+        let mut tracker = Tracker::default();
+        let mut fit = None;
+        for i in 0..5 {
+            fit = tracker.update(&frame(&off), FRAME, f64::from(i) * 33.0);
+        }
+        expect_close_quad(&fit.expect("a fit").quad, &off_quad, 8.0);
+        let mut fit = None;
+        for i in 5..60 {
+            fit = tracker.update(&frame(&truth), FRAME, f64::from(i) * 33.0);
+        }
+        expect_close_quad(&fit.expect("a fit").quad, &frontal(), 8.0);
+    }
 }
 
 mod session {
@@ -1129,5 +1154,67 @@ mod black_depth {
             before > 3.0 * after && after < 2.0,
             "{before:.2} px before, {after:.2} px after"
         );
+    }
+}
+
+mod black_shift {
+    use super::*;
+    use crate::keys::{board_keys, BlackShift};
+    use crate::picture::read_black_shift;
+
+    const PICTURE: (usize, usize) = (1280, 720);
+
+    /// A flat board seen through `h`, its black keys `shift` from where the template has them.
+    fn paint(h: &Homography, white_keys: usize, phase: Phase, shift: &BlackShift) -> Vec<u8> {
+        let inverse = invert_homography(h).expect("an inverse");
+        let blacks: Vec<(f64, f64)> = board_keys(white_keys, phase, BLACK_KEY_DEPTH, shift)
+            .iter()
+            .filter(|key| key.black)
+            .map(|key| (key.from, key.to))
+            .collect();
+        let (width, height) = PICTURE;
+        let mut rgba = vec![255; width * height * 4];
+        for y in 0..height {
+            for x in 0..width {
+                let on = apply_homography(
+                    &inverse,
+                    (x as f64 + 0.5) / width as f64,
+                    (y as f64 + 0.5) / height as f64,
+                );
+                let on_board =
+                    (0.0..1.0).contains(&on.y) && (0.0..white_keys as f64).contains(&on.x);
+                let black = on.y < BLACK_KEY_DEPTH
+                    && blacks.iter().any(|(from, to)| (*from..*to).contains(&on.x));
+                let luma = match (on_board, black) {
+                    (false, _) => 60,
+                    (true, true) => 20,
+                    (true, false) => 230,
+                };
+                rgba[(y * width + x) * 4..][..3].fill(luma);
+            }
+        }
+        rgba
+    }
+
+    #[test]
+    fn reads_where_the_picture_shows_each_black_key() {
+        let (white_keys, phase) = BOARDS[1];
+        let h = homography_for(white_keys, phase, &frontal());
+        let peaks = synth_peaks(white_keys, phase, &h, Synth::default());
+        let fit = fit_keyboard(&peaks, None, FRAME, None, BLACK_KEY_DEPTH).expect("a fit");
+        let truth: BlackShift = [0.08, 0.18, 0.07, 0.18, 0.29];
+        let rgba = paint(&h, white_keys, phase, &truth);
+        let picture = Pixels {
+            rgba: &rgba,
+            width: PICTURE.0,
+            height: PICTURE.1,
+        };
+        for (read, truth) in read_black_shift(&fit, &picture).iter().zip(truth) {
+            let read = read.expect("a reading");
+            assert!(
+                (read - truth).abs() < 0.03,
+                "read {read:.3}, truth {truth:.3}"
+            );
+        }
     }
 }

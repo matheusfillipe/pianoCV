@@ -100,5 +100,5 @@ export declare class KeyNetLoop {
     private readonly session;
     constructor(rectified: boolean);
     nextCrop(frame: Size): CropRequest;
-    step(presence: number, peaks: KeyNetPeaks, frame: Size, nowMs: number): KeyNetStep;
+    step(presence: number, peaks: KeyNetPeaks, frame: Size, nowMs: number, picture: ImageData | null): KeyNetStep;
 }

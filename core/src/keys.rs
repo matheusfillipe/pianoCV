@@ -12,6 +12,19 @@ const BLACK_OFFSETS: [f64; 12] = [
     -1.0, 0.6, -1.0, 1.75, -1.0, -1.0, 3.6, -1.0, 4.63, -1.0, 5.66, -1.0,
 ];
 const BLACK_WIDTH: f64 = 0.58;
+const BLACK_PITCH_CLASSES: [i32; 5] = [1, 3, 6, 8, 10];
+
+/// How far each black key of the octave, C# to A#, sits from where the template puts it on this
+/// board, in white keys toward the high end. Brands place their black keys differently, and the
+/// model reads every board's black keys where the template has them.
+pub type BlackShift = [f64; 5];
+
+/// Which of a `BlackShift`'s entries belongs to this pitch.
+pub fn black_slot(pitch: i32) -> Option<usize> {
+    BLACK_PITCH_CLASSES
+        .iter()
+        .position(|pc| *pc == pitch.rem_euclid(12))
+}
 const TEMPLATE_OCTAVE: i32 = 60;
 
 /// The letter of a board's lowest white key.
@@ -27,7 +40,7 @@ pub enum Phase {
 }
 
 impl Phase {
-    fn pitch_class(self) -> i32 {
+    pub fn pitch_class(self) -> i32 {
         match self {
             Phase::C => 0,
             Phase::D => 2,
@@ -171,7 +184,12 @@ pub struct BoardKey {
     pub depth: f64,
 }
 
-pub fn board_keys(white_keys: usize, phase: Phase, black_depth: f64) -> Vec<BoardKey> {
+pub fn board_keys(
+    white_keys: usize,
+    phase: Phase,
+    black_depth: f64,
+    black_shift: &BlackShift,
+) -> Vec<BoardKey> {
     let first = first_white_pitch(phase);
     let base = f64::from(white_index(first));
     let mut keys = Vec::new();
@@ -189,11 +207,12 @@ pub fn board_keys(white_keys: usize, phase: Phase, black_depth: f64) -> Vec<Boar
         });
         if i + 1 < white_keys && is_black(pitch + 1) {
             let units = key_units(pitch + 1);
+            let shift = black_slot(pitch + 1).map_or(0.0, |slot| black_shift[slot]);
             keys.push(BoardKey {
                 black: true,
                 semitone: pitch + 1 - first,
-                from: units.from - base,
-                to: units.to - base,
+                from: units.from - base + shift,
+                to: units.to - base + shift,
                 depth: black_depth,
             });
         }

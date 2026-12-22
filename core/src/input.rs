@@ -19,6 +19,19 @@ impl Pixels<'_> {
         [f32::from(p[0]), f32::from(p[1]), f32::from(p[2])]
     }
 
+    /// The brightness at a pixel position, or None off the picture.
+    pub fn luma(&self, x: f64, y: f64) -> Option<f64> {
+        if x < 0.0
+            || y < 0.0
+            || x >= self.width.saturating_sub(1) as f64
+            || y >= self.height.saturating_sub(1) as f64
+        {
+            return None;
+        }
+        let [r, g, b] = self.bilinear(x as f32, y as f32);
+        Some(f64::from(0.299 * r + 0.587 * g + 0.114 * b))
+    }
+
     fn bilinear(&self, x: f32, y: f32) -> [f32; 3] {
         let (x0, y0) = (x.floor(), y.floor());
         let (fx, fy) = (x - x0, y - y0);

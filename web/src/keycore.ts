@@ -208,7 +208,17 @@ export class KeyNetLoop {
     peaks: KeyNetPeaks,
     frame: Size,
     nowMs: number,
+    picture: ImageData | null,
   ): KeyNetStep {
+    // the session reads the picture only every few frames, so we copy its pixels in only then
+    const rgba =
+      picture !== null && this.session.wants_picture()
+        ? new Uint8Array(
+            picture.data.buffer,
+            picture.data.byteOffset,
+            picture.data.byteLength,
+          )
+        : undefined;
     return JSON.parse(
       this.session.step(
         presence,
@@ -216,6 +226,9 @@ export class KeyNetLoop {
         frame.width,
         frame.height,
         nowMs,
+        rgba,
+        picture?.width ?? 0,
+        picture?.height ?? 0,
       ),
     );
   }

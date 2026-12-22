@@ -133,9 +133,17 @@ impl Engine {
         let (heat, presence) = self.run_model(input, crop.width, crop.height)?;
         let model_time = started.elapsed();
         let peaks = decode_heatmaps(&heat, crop.width, crop.height, &crop.matrix, None);
-        let step = self
-            .session
-            .step(&ModelFrame { presence, peaks }, size, timestamp_ms);
+        let picture = Pixels {
+            rgba,
+            width,
+            height,
+        };
+        let step = self.session.step(
+            &ModelFrame { presence, peaks },
+            size,
+            timestamp_ms,
+            self.session.wants_picture().then_some(&picture),
+        );
         let keys = match step.fit {
             Some(fit) => Keys {
                 tracked: true,

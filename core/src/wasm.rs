@@ -204,7 +204,14 @@ impl KeyNetSession {
         }))
     }
 
+    /// Whether the next step reads the picture, so its pixels are only handed over when used.
+    pub fn wants_picture(&self) -> bool {
+        self.0.wants_picture()
+    }
+
     /// Moves the session on with the model's outputs and returns `{fit, acquired}` as JSON.
+    /// `rgba` is the frame's pixels, `pixel_width` by `pixel_height`, when `wants_picture` asks.
+    #[allow(clippy::too_many_arguments)]
     pub fn step(
         &mut self,
         presence: f64,
@@ -212,6 +219,9 @@ impl KeyNetSession {
         frame_width: f64,
         frame_height: f64,
         now_ms: f64,
+        rgba: Option<Vec<u8>>,
+        pixel_width: u32,
+        pixel_height: u32,
     ) -> Result<String, JsError> {
         let frame = ModelFrame {
             presence,
@@ -221,6 +231,16 @@ impl KeyNetSession {
             width: frame_width,
             height: frame_height,
         };
-        print(&self.0.step(&frame, size, now_ms))
+        let (width, height) = (pixel_width as usize, pixel_height as usize);
+        let picture = match &rgba {
+            Some(rgba) if rgba.len() == width * height * 4 => Some(Pixels {
+                rgba,
+                width,
+                height,
+            }),
+            Some(_) => return Err(JsError::new("the pixels are not width by height RGBA")),
+            None => None,
+        };
+        print(&self.0.step(&frame, size, now_ms, picture.as_ref()))
     }
 }

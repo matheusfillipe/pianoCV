@@ -10,6 +10,7 @@ pub mod input;
 pub mod keys;
 pub mod lens;
 pub mod lift;
+pub mod picture;
 pub mod session;
 pub mod track;
 pub mod wasm;

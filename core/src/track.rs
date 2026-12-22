@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::decode::Peaks;
 use crate::fit::{fit_candidates, fit_keyboard, Fit, Lift, Lock};
-use crate::geom::{distance, find_homography, is_finite_homography, Point, Size};
+use crate::geom::{find_homography, is_finite_homography, Point, Size};
 use crate::keys::{keyboard_template, BLACK_KEY_DEPTH};
 use crate::lift::{estimate_lift, lift_apart_keys, LIFT_JUMPS_TO_MOVE, LIFT_JUMP_KEYS};
 
@@ -107,13 +107,12 @@ const RELOCK_MARGIN: f64 = 0.1;
 // a fresh identification tries every board at several numberings, too slow for every frame, and
 // the board under a still camera does not change between checks
 const CONTRARY_EVERY: u32 = 15;
-const VOTE_SAME_PLACE_KEYS: f64 = 0.5;
 
 struct Tracking {
     lock: Lock,
     bad_frames: u32,
     contrary_streak: u32,
-    contrary_candidate: Option<Lock>,
+    contrary_candidate: Option<Fit>,
     since_contrary_check: u32,
     held_fit: Option<Fit>,
     /// How much of the keybed this board's black keys take, as measured so far.
@@ -132,79 +131,47 @@ fn searching() -> State {
     }
 }
 
-/// The fit most frames agree on: fits of the same board whose front-low corners lie within half a
-/// key of each other count as one placement, and the placement with the most support wins.
-fn elect_fit(votes: &[Fit], frame: Size) -> Option<Fit> {
-    struct Cluster<'a> {
-        anchor: Point,
-        fits: Vec<&'a Fit>,
-        support: f64,
-    }
-    let mut clusters: Vec<Cluster> = Vec::new();
-    for fit in votes {
-        let anchor = Point {
-            x: fit.quad[3].x * frame.width,
-            y: fit.quad[3].y * frame.height,
-        };
-        let key_width = ((fit.quad[2].x - fit.quad[3].x) * frame.width)
-            .hypot((fit.quad[2].y - fit.quad[3].y) * frame.height)
-            / fit.white_keys as f64;
-        let home = clusters.iter_mut().find(|cluster| {
-            cluster.fits[0].lock() == fit.lock()
-                && distance(cluster.anchor, anchor) < key_width * VOTE_SAME_PLACE_KEYS
-        });
-        match home {
-            None => clusters.push(Cluster {
-                anchor,
-                fits: vec![fit],
-                support: fit.explained,
-            }),
-            Some(home) => {
-                home.fits.push(fit);
-                home.support += fit.explained;
-            }
-        }
-    }
-    let winner = clusters
+/// The fit that explains the most of what was seen in any of the frames. A board numbered a key off
+/// matches the gaps in frame after frame but never the black keys' pattern, so counting frames
+/// can favour it where the best single reading does not.
+fn elect_fit(votes: &[Fit]) -> Option<Fit> {
+    votes
         .iter()
-        .fold(None, |best: Option<&Cluster>, cluster| match best {
-            Some(b) if cluster.support <= b.support => Some(b),
-            _ => Some(cluster),
-        })?;
-    winner
-        .fits
-        .iter()
-        .copied()
-        .fold(None, |best: Option<&Fit>, fit| match best {
-            Some(b) if fit.explained <= b.explained => Some(b),
-            _ => Some(fit),
-        })
+        .max_by(|a, b| a.explained.total_cmp(&b.explained))
         .cloned()
 }
 
-fn register_contrary(state: &mut Tracking, alt_fit: Option<&Fit>, locked_fit: Option<&Fit>) {
-    // another board counts against the lock only where it explains clearly more of the keys
-    let alt = alt_fit
-        .filter(|alt| {
-            locked_fit.is_none_or(|locked| alt.explained >= locked.explained + RELOCK_MARGIN)
+/// Counts a fresh fit against the tracked one, and gives it back once enough checks running have
+/// found the same board in the same other place.
+fn register_contrary(
+    state: &mut Tracking,
+    alt_fit: Option<Fit>,
+    locked_fit: Option<&Fit>,
+) -> Option<Fit> {
+    // another board, or this one in another place, counts only where it explains clearly more of
+    // the keys
+    let alt = alt_fit.filter(|alt| {
+        locked_fit.is_none_or(|locked| {
+            alt.explained >= locked.explained + RELOCK_MARGIN && !alt.same_place(locked)
         })
-        .map(Fit::lock);
-    let Some(alt) = alt.filter(|alt| *alt != state.lock) else {
+    });
+    let Some(alt) = alt else {
         state.contrary_streak = 0;
         state.contrary_candidate = None;
-        return;
+        return None;
     };
-    if state.contrary_candidate == Some(alt) {
-        state.contrary_streak += 1;
-    } else {
+    let again = state
+        .contrary_candidate
+        .as_ref()
+        .is_some_and(|candidate| candidate.same_place(&alt));
+    state.contrary_streak = if again { state.contrary_streak + 1 } else { 1 };
+    if state.contrary_streak < RELOCK_CHECKS {
         state.contrary_candidate = Some(alt);
-        state.contrary_streak = 1;
+        return None;
     }
-    if state.contrary_streak >= RELOCK_CHECKS {
-        state.lock = alt;
-        state.contrary_streak = 0;
-        state.contrary_candidate = None;
-    }
+    state.contrary_streak = 0;
+    state.contrary_candidate = None;
+    Some(alt)
 }
 
 /// The four corners' filters, then the lift's first two terms and its third, and the lift the
@@ -292,8 +259,8 @@ impl Smoother {
 
 /// Search until presence gates at 0.6 for 5 voting frames, then track: fit under the locked board
 /// every frame, holding the last smoothed pose on a rejected fit, lost (back to search) after 15
-/// bad frames. Board size and phase lock at acquisition and only move once a different board
-/// fits consistently for 3 checks running; a bad frame simply holds, it never counts as contrary
+/// bad frames. Board size, phase and place lock at acquisition and only move once a different board
+/// or place fits consistently for 3 checks running; a bad frame simply holds, it never counts as contrary
 /// evidence on its own.
 pub struct Tracker {
     state: State,
@@ -347,7 +314,7 @@ impl Tracker {
                 if *voting_frames < ACQUIRE_FRAMES {
                     return None;
                 }
-                let fit = elect_fit(votes, size)?;
+                let fit = elect_fit(votes)?;
                 let held = self.smoother.smooth(&fit, &frame.peaks, size, timestamp_ms);
                 self.state = State::Tracking(Box::new(Tracking {
                     lock: fit.lock(),
@@ -381,7 +348,12 @@ impl Tracker {
                     if state.since_contrary_check >= CONTRARY_EVERY {
                         state.since_contrary_check = 0;
                         let alt = fit_keyboard(&frame.peaks, None, size, None, state.black_depth);
-                        register_contrary(state, alt.as_ref(), locked.as_ref());
+                        if let Some(fit) = register_contrary(state, alt, locked.as_ref()) {
+                            state.lock = fit.lock();
+                            self.smoother.reset();
+                            state.held_fit =
+                                Some(self.smoother.smooth(&fit, &frame.peaks, size, timestamp_ms));
+                        }
                     }
                 } else {
                     state.bad_frames += 1;

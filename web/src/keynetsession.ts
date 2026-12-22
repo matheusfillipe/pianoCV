@@ -91,7 +91,7 @@ export function createKeyNetSession(keyNet: KeyNetRunner): KeyNetSession {
           crop.matrix,
           outputs.offsets,
         );
-        const result = loop.step(outputs.presence, peaks, size, now);
+        const result = loop.step(outputs.presence, peaks, size, now, pixels);
         fit = result.fit;
         return result;
       } finally {

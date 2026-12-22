@@ -196,7 +196,7 @@ pub struct Face {
 pub fn key_net_faces(fit: &Fit, lift: &Lift) -> Vec<Face> {
     let plane = |x: f64, y: f64| apply_homography(&fit.homography, x, y);
     let top = |x: f64, y: f64| lifted(&fit.homography, lift, Point { x, y });
-    board_keys(fit.white_keys, fit.phase, fit.black_depth)
+    board_keys(fit.white_keys, fit.phase, fit.black_depth, &fit.black_shift)
         .into_iter()
         .flat_map(|key| {
             let (black, semitone, from, to, depth) =
@@ -302,7 +302,7 @@ pub struct KeyOutline {
 /// Every key of the fitted board once, low to high, flat on the keybed until the fit has a lift,
 /// where the camera sees it, with its lens's bend.
 pub fn key_outlines(fit: &Fit) -> Vec<KeyOutline> {
-    let layout = board_keys(fit.white_keys, fit.phase, fit.black_depth);
+    let layout = board_keys(fit.white_keys, fit.phase, fit.black_depth, &fit.black_shift);
     let faces = key_net_faces(fit, &fit.lift.unwrap_or([0.0; 3]));
     let mut faces = faces.iter().peekable();
     let mut keys = Vec::new();
